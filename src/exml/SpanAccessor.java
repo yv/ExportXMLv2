@@ -2,7 +2,6 @@ package exml;
 
 import exml.objects.Attribute;
 import exml.objects.IAccessor;
-import org.eclipse.collections.impl.list.mutable.primitive.IntArrayList;
 
 public class SpanAccessor<T extends GenericMarkable> implements IAccessor<T,Span>{
 

@@ -1,5 +1,7 @@
 package exml.objects;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -10,11 +12,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-
-import org.apache.commons.lang3.StringUtils;
-import org.objectweb.asm.ClassWriter;
-import org.objectweb.asm.MethodVisitor;
-import org.objectweb.asm.Opcodes;
 
 import exml.MissingObjectException;
 import exml.annotations.EXMLAttribute;
@@ -28,58 +25,63 @@ import exml.tueba.TuebaNodeInterface;
  * BeanAccessors provides some magic glue such that you can use any
  * subclass of GenericMarkable or GenericTerminal with bean attributes
  * in a convenient fashion.
- * 
+ *
+ * Accessors are built from reflection plus {@link MethodHandle}s: no bytecode
+ * is generated at run time, so this works the same on every Java version, in
+ * JPMS modules and in closed-world (native) images, and the class loader is
+ * not polluted with generated classes.
+ *
  * Any class used here must either have a default constructor or one
  * that only uses an ObjectSchema parameter.
  * @author yannick
  *
  */
-public class BeanAccessors extends ClassLoader implements Opcodes{
+public class BeanAccessors {
 	@SuppressWarnings("rawtypes")
 	Map<Class,ObjectSchema> _schemas = new HashMap<Class,ObjectSchema>();
 	static BeanAccessors instance = new BeanAccessors();
-	
+
 	public static BeanAccessors getInstance() {
 		return instance;
 	}
-	
+
 	static enum AccessorType {
 		METHOD,
 		FIELD;
 	}
-	
+
 	static class BeanAccessor<E, V> {
 		public AccessorType tp = null;
 		public boolean isRelation;
 		public Class<E> host_cls;
 		public Class<V> val_cls;
 		public Type val_type;
+		/** the attribute name as it appears in an EXML file */
 		public String attName;
+		/** the Java property name (get<Prop>/set<Prop> or the field name) */
+		public String propName;
 		public IAccessor<E, V> accessor;
-		
+
 		/** creates an object describing a getX method */
 		@SuppressWarnings("unchecked")
 		public BeanAccessor(Method m, Class<E> cls) {
-            EXMLAttribute att = m.getAnnotation(EXMLAttribute.class);
+			EXMLAttribute att = m.getAnnotation(EXMLAttribute.class);
 			EXMLRelation att2 = m.getAnnotation(EXMLRelation.class);
 			tp = AccessorType.METHOD;
 			host_cls = cls;
 			val_cls = ((Class<V>)m.getReturnType());
 			val_type = m.getGenericReturnType();
-			attName = StringUtils.uncapitalize(m.getName().substring(3));
+			propName = uncapitalize(m.getName().substring(3));
+			attName = propName;
 			if (att != null) {
-				if (att.value() != null) {
-					attName = att.value();
-				}
+				attName = att.value();
 			}
 			if (att2 != null) {
 				isRelation = true;
-				if (att2.value() != null) {
-					attName = att2.value();
-				}
+				attName = att2.value();
 			}
 		}
-		
+
 		public BeanAccessor(Field f, Class<E> cls) {
 			EXMLAttribute att = f.getAnnotation(EXMLAttribute.class);
 			EXMLRelation att2 = f.getAnnotation(EXMLRelation.class);
@@ -87,20 +89,17 @@ public class BeanAccessors extends ClassLoader implements Opcodes{
 			host_cls = cls;
 			val_cls = ((Class<V>)f.getType());
 			val_type = f.getGenericType();
-			attName = f.getName();
+			propName = f.getName();
+			attName = propName;
 			if (att != null) {
-				if (att.value() != null) {
-					attName = att.value();
-				}
+				attName = att.value();
 			}
 			if (att2 != null) {
 				isRelation = true;
-				if (att2.value() != null) {
-					attName = att2.value();
-				}
+				attName = att2.value();
 			}
 		}
-		
+
 		public Class<?> memberType() {
 			if (List.class.isAssignableFrom(val_cls)) {
 				ParameterizedType t_lst = (ParameterizedType) val_type;
@@ -114,159 +113,148 @@ public class BeanAccessors extends ClassLoader implements Opcodes{
 				return null;
 			}
 		}
-		
+
 		public <M extends GenericObject> Relation<E,M> makeRelation() {
 			Class<M> cls = (Class<M>)memberType();
 			ObjectSchema<M> schema = instance.schemaForClass(cls);
 			IAccessor<E, List<M>> acc = (IAccessor<E, List<M>>)accessor;
 			return new Relation<E,M>(attName, acc, schema);
 		}
-		
-		public String getClassName() {
-			return String.format("Auto_%s_%s", host_cls.getSimpleName(), attName);
+
+		/** the Java property name as used by get<Prop>/set<Prop> */
+		public String getPropName() {
+			return propName;
 		}
 	}
-	
-	public static String nameForClass(Class<?> cls) {
-		return "L"+cls.getCanonicalName().replace(".", "/")+";";
+
+	public static String capitalize(String s) {
+		if (s == null || s.isEmpty()) {
+			return s;
+		}
+		return Character.toUpperCase(s.charAt(0)) + s.substring(1);
 	}
 
-	public static String classnameForClass(Class<?> cls) {
-		return cls.getCanonicalName().replace(".", "/");
+	public static String uncapitalize(String s) {
+		if (s == null || s.isEmpty()) {
+			return s;
+		}
+		return Character.toLowerCase(s.charAt(0)) + s.substring(1);
 	}
 
 	/**
-	 * compiles an accessor for a bean property (with get... and set... methods)
-	 * @param cls the method in question
-	 * @param att the attribute
-	 * @return bytecode for the class
-	 * @throws NoSuchMethodException
+	 * an accessor that delegates to a getter/setter pair, or to a public field
 	 */
-	public static <E,V> byte[] compile(Class<E> cls, BeanAccessor<E, V> att) throws NoSuchMethodException {
-		String attName = att.attName;
-		Class<?> val_type = att.val_cls;
-		String my_classname = att.getClassName();
-		String cls_name = nameForClass(cls);
-		String val_name = nameForClass(val_type);
-		String cls_classname = classnameForClass(cls);
-		String val_classname = classnameForClass(val_type);
-		ClassWriter cw = new ClassWriter(0);
-		MethodVisitor mv;
-		cw.visit(V1_7, ACC_PUBLIC + ACC_SUPER,
-				my_classname,
-				String.format("Ljava/lang/Object;Lexml/objects/IAccessor<%s%s>;", 
-						cls_name, val_name), 
-				"java/lang/Object", new String[]{"exml/objects/IAccessor"});
-		// default constructor
-		mv = cw.visitMethod(ACC_PUBLIC, "<init>", "()V", null, null);
-		mv.visitCode();
-		mv.visitVarInsn(ALOAD, 0);
-		mv.visitMethodInsn(INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
-		mv.visitInsn(RETURN);
-		mv.visitMaxs(1, 1);
-		mv.visitEnd();
-		// getter
-		mv = cw.visitMethod(ACC_PUBLIC, "get",
-				String.format("(%s)%s", cls_name, val_name),
-				null, null);
-		mv.visitCode();
-		mv.visitVarInsn(ALOAD, 1);
-		if (att.tp == AccessorType.METHOD) {
-			mv.visitMethodInsn(INVOKEVIRTUAL, cls_classname, "get"+StringUtils.capitalize(attName),
-					"()"+val_name, false);
-		} else {
-			mv.visitFieldInsn(GETFIELD, cls_classname, attName, val_name);
+	static class MethodHandleAccessor<E, V> implements IAccessor<E, V> {
+		private final MethodHandle getter;
+		private final MethodHandle setter;
+
+		MethodHandleAccessor(MethodHandle getter, MethodHandle setter) {
+			this.getter = getter;
+			this.setter = setter;
 		}
-		mv.visitInsn(ARETURN);
-		mv.visitMaxs(1, 2);
-		mv.visitEnd();
-		// setter
-		mv = cw.visitMethod(ACC_PUBLIC, "put",
-				String.format("(%s%s)V", cls_name, val_name),
-				null, null);
-		mv.visitCode();
-		mv.visitVarInsn(ALOAD, 1);
-		mv.visitVarInsn(ALOAD, 2);
-		if (att.tp == AccessorType.METHOD) {
-			mv.visitMethodInsn(INVOKEVIRTUAL, cls_classname, "set"+StringUtils.capitalize(attName),
-					"("+val_name+")V", false);
-		} else {
-			mv.visitFieldInsn(PUTFIELD, cls_classname, attName, val_name);
+
+		@Override
+		@SuppressWarnings("unchecked")
+		public V get(E o) {
+			if (getter == null) {
+				throw new UnsupportedOperationException("attribute is not readable");
+			}
+			try {
+				return (V) getter.invoke(o);
+			} catch (Throwable ex) {
+				throw new RuntimeException("Cannot read attribute", ex);
+			}
 		}
-		mv.visitInsn(RETURN);
-		mv.visitMaxs(2, 3);
-		mv.visitEnd();
-		
-		// virtual put
-		mv = cw.visitMethod(ACC_PUBLIC+ACC_BRIDGE+ACC_SYNTHETIC, "put",
-				"(Ljava/lang/Object;Ljava/lang/Object;)V",
-				null, null);
-		mv.visitCode();
-		mv.visitVarInsn(ALOAD, 0);
-		mv.visitVarInsn(ALOAD, 1);
-		mv.visitTypeInsn(CHECKCAST, cls_classname);
-		mv.visitVarInsn(ALOAD, 2);
-		mv.visitTypeInsn(CHECKCAST, val_classname);
-		mv.visitMethodInsn(INVOKEVIRTUAL, my_classname, "put",
-				String.format("(%s%s)V", cls_name, val_name),
-				false);
-		mv.visitInsn(RETURN);
-		mv.visitMaxs(3, 3);
-		mv.visitEnd();
-		
-		// virtual get
-		mv = cw.visitMethod(ACC_PUBLIC+ACC_BRIDGE+ACC_SYNTHETIC, "get",
-				"(Ljava/lang/Object;)Ljava/lang/Object;",
-				null, null);
-		mv.visitCode();
-		mv.visitVarInsn(ALOAD, 0);
-		mv.visitVarInsn(ALOAD, 1);
-		mv.visitTypeInsn(CHECKCAST, cls_classname);
-		mv.visitMethodInsn(INVOKEVIRTUAL, my_classname, "get",
-				String.format("(%s)%s", cls_name, val_name),
-				false);
-		mv.visitInsn(ARETURN);
-		mv.visitMaxs(2, 2);
-		mv.visitEnd();
-		
-		return cw.toByteArray();
+
+		@Override
+		public void put(E o, V val) {
+			if (setter == null) {
+				throw new UnsupportedOperationException("attribute is not writable");
+			}
+			try {
+				setter.invoke(o, val);
+			} catch (Throwable ex) {
+				throw new RuntimeException("Cannot write attribute", ex);
+			}
+		}
 	}
-	
-	@SuppressWarnings({ "rawtypes", "unchecked" })
+
+	private static MethodHandle getterFor(Method m) {
+		try {
+			return MethodHandles.publicLookup().unreflect(m);
+		} catch (IllegalAccessException ex) {
+			throw new RuntimeException("Cannot build accessor for " + m, ex);
+		}
+	}
+
+	/** finds set<Prop>(valType) on the bean, or null if the property is read-only */
+	private static MethodHandle setterFor(Class<?> cls, String propName, Class<?> valType) {
+		String setterName = "set" + capitalize(propName);
+		for (Method m: cls.getMethods()) {
+			if (!m.getName().equals(setterName)) {
+				continue;
+			}
+			if (m.getParameterTypes().length != 1 || Modifier.isStatic(m.getModifiers())) {
+				continue;
+			}
+			if (!m.getParameterTypes()[0].isAssignableFrom(boxed(valType))) {
+				continue;
+			}
+			try {
+				MethodHandle handle = MethodHandles.publicLookup().unreflect(m);
+				return handle.asType(handle.type().changeParameterType(0, Object.class)
+						.changeParameterType(1, Object.class)
+						.changeReturnType(void.class));
+			} catch (IllegalAccessException ex) {
+				throw new RuntimeException("Cannot build accessor for " + m, ex);
+			}
+		}
+		return null;
+	}
+
+	private static Class<?> boxed(Class<?> cls) {
+		if (!cls.isPrimitive()) {
+			return cls;
+		}
+		if (cls == int.class) return Integer.class;
+		if (cls == long.class) return Long.class;
+		if (cls == double.class) return Double.class;
+		if (cls == float.class) return Float.class;
+		if (cls == boolean.class) return Boolean.class;
+		if (cls == short.class) return Short.class;
+		if (cls == byte.class) return Byte.class;
+		if (cls == char.class) return Character.class;
+		return cls;
+	}
+
+	@SuppressWarnings("unchecked")
 	public static <E,V> BeanAccessor<E,V> makeAccessor(Method m, Class<E> cls) {
 		try {
-			BeanAccessor acc = new BeanAccessor(m, cls);
-			Class clazz;
-			clazz = instance.findLoadedClass(acc.getClassName());
-			if (clazz == null) {
-				byte[] data= compile(cls, acc);
-				clazz= instance.defineClass(acc.getClassName(),
-						data, 0, data.length);
-			}
-			acc.accessor = (IAccessor)clazz.newInstance();
+			BeanAccessor<E,V> acc = new BeanAccessor<E,V>(m, cls);
+			MethodHandle getter = getterFor(m);
+			MethodHandle setter = setterFor(cls, acc.getPropName(), m.getReturnType());
+			acc.accessor = new MethodHandleAccessor<E,V>(getter, setter);
 			return acc;
-		} catch(Exception ex) {
+		} catch (Exception ex) {
 			throw new RuntimeException("Cannot build accessor",ex);
 		}
 	}
-	
-	@SuppressWarnings({ "rawtypes", "unchecked" })
+
+	@SuppressWarnings("unchecked")
 	public static <E,V> BeanAccessor<E,V> makeAccessor(Field f, Class<E> cls) {
 		try {
-			BeanAccessor acc = new BeanAccessor(f, cls);
-			Class clazz;
-			clazz = instance.findLoadedClass(acc.getClassName());
-			if (clazz == null) {
-				byte[] data= compile(cls, acc);
-				clazz = instance.defineClass(acc.getClassName(),
-						data, 0, data.length);
-			}
-			acc.accessor = (IAccessor)clazz.newInstance();
+			BeanAccessor<E,V> acc = new BeanAccessor<E,V>(f, cls);
+			MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+			MethodHandle getter = lookup.unreflectGetter(f);
+			MethodHandle setter = Modifier.isFinal(f.getModifiers())
+					? null : lookup.unreflectSetter(f);
+			acc.accessor = new MethodHandleAccessor<E,V>(getter, setter);
 			return acc;
-		} catch(Exception ex) {
+		} catch (Exception ex) {
 			throw new RuntimeException("Cannot build accessor",ex);
 		}
 	}
+
 	public static <E> List<BeanAccessor<E,?>> getAccessors(Class<E> cls) {
 		//TODO also treat public properties as attributes
 		//TODO ignore properties with JsonIgnore annotation
@@ -276,7 +264,8 @@ public class BeanAccessors extends ClassLoader implements Opcodes{
 			if (m_name.matches("get(Holes|Start|End|XMLId|Class)") &&
 					(m.getModifiers() & Modifier.STATIC) == 0)
 				continue;
-			if(m.getName().startsWith("get") && m.getParameterTypes().length == 0) {
+			if(m.getName().startsWith("get") && m.getParameterTypes().length == 0
+					&& !m.getDeclaringClass().equals(Object.class)) {
 				result.add(makeAccessor(m, cls));
 			}
 		}
@@ -322,13 +311,13 @@ public class BeanAccessors extends ClassLoader implements Opcodes{
 		}
 		return att;
 	}
-	
+
 	public static <E extends GenericObject> GenericObjectFactory<E> factoryForClass(final Class<E> cls) {
 		return schema -> {
             try {
                 try {
-                    return cls.newInstance();
-                } catch (InstantiationException ex2) {
+                    return cls.getDeclaredConstructor().newInstance();
+                } catch (NoSuchMethodException | InstantiationException ex2) {
                         Constructor<E> c = cls.getConstructor(ObjectSchema.class);
                         return c.newInstance(schema);
                 }
@@ -336,7 +325,7 @@ public class BeanAccessors extends ClassLoader implements Opcodes{
                 throw new RuntimeException("Cannot create", ex);}
         };
 	}
-	
+
 	@SuppressWarnings("unchecked")
 	public <E extends GenericObject> ObjectSchema<E> schemaForClass(final Class<E> cls) {
 		ObjectSchema<E> result;
@@ -349,7 +338,7 @@ public class BeanAccessors extends ClassLoader implements Opcodes{
 					try {
 						result = (ObjectSchema<E>) schema_anno.annotationType().getField("instance").get(null);
 					} catch (NoSuchFieldException ex){
-						result = schema_cls.newInstance();
+						result = schema_cls.getDeclaredConstructor().newInstance();
 					}
 				} catch (ReflectiveOperationException ex) {
 					throw new RuntimeException("Cannot acquire schema instance: "+schema_cls.toString());
@@ -360,10 +349,11 @@ public class BeanAccessors extends ClassLoader implements Opcodes{
 						factoryForClass(cls));
 				addBeanAttributes(result, cls);
 			}
+			_schemas.put(cls, result);
 		}
 		return result;
 	}
-	
+
 	public static void main(String[] args) {
 		ObjectSchema<TuebaNEMarkable> schema = instance.schemaForClass(TuebaNEMarkable.class);
 		ObjectSchema<SimpleToken> token_schema = instance.schemaForClass(SimpleToken.class);

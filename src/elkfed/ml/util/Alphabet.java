@@ -17,8 +17,6 @@
 
 package elkfed.ml.util;
 
-import org.eclipse.collections.impl.map.mutable.primitive.ObjectIntHashMap;
-
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -27,12 +25,14 @@ import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.Serializable;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * A mapping between integers and objects where the mapping in each
  * direction is efficient. The trick is given by (1) using an ArrayList
  * for going from integers to objects and a map to go from objects to
- * integers; (2) use the GNU trove libraries. Integers are assigned
+ * integers; (2) use a hash map. Integers are assigned
  * consecutively, starting at zero, as objects are added to the Alphabet.
  * Objects can not be deleted from the Alphabet and thus the integers
  * are never reused.
@@ -49,7 +49,7 @@ public final class Alphabet<T> implements Serializable {
     /**
      * The actual map
      */
-    private ObjectIntHashMap<T> map;
+    private Map<T,Integer> map;
 
     /**
      * The actual entries
@@ -62,7 +62,7 @@ public final class Alphabet<T> implements Serializable {
      * @param capacity initial capacity
      */
     public Alphabet(int capacity) {
-        this.map = new ObjectIntHashMap<T>(capacity);
+        this.map = new HashMap<T,Integer>(capacity);
         this.entries = new ArrayList<T>(capacity);
     }
 
@@ -91,8 +91,9 @@ public final class Alphabet<T> implements Serializable {
         if (entry == null) {
             throw new IllegalArgumentException("Can't lookup \"null\" in an Alphabet.");
         }
-        if (map.containsKey(entry)) {
-            return map.get(entry);
+        Integer known = map.get(entry);
+        if (known != null) {
+            return known;
         } else if (growing) {
             int toReturn = entries.size();
             map.put(entry, toReturn);
@@ -168,7 +169,7 @@ public final class Alphabet<T> implements Serializable {
     private void readObject(ObjectInputStream in)
             throws IOException, ClassNotFoundException {
         int size = in.readInt();
-        this.map = new ObjectIntHashMap<T>(size);
+        this.map = new HashMap<T,Integer>(size);
         this.entries = new ArrayList<T>(size);
         for (int i = 0; i < size; i++) {
             T o = (T) in.readObject();

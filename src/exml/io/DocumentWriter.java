@@ -13,8 +13,6 @@ import javax.xml.stream.XMLOutputFactory;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamWriter;
 
-import org.apache.commons.lang3.StringUtils;
-
 import exml.Document;
 import exml.GenericMarkable;
 import exml.GenericTerminal;
@@ -117,7 +115,9 @@ public class DocumentWriter<T extends GenericTerminal> {
 			throws XMLStreamException {
 		writeIndent(0);
 		_writer.writeStartElement("word");
-		_writer.writeAttribute("xml","http://www.w3.org/XML/1998/namespace", "id", tn.getXMLId());
+		if (tn.getXMLId() != null) {
+			_writer.writeAttribute("xml","http://www.w3.org/XML/1998/namespace", "id", tn.getXMLId());
+		}
 		for (String key: (Set<String>)tschema.attrs.keySet()) {
 			@SuppressWarnings("rawtypes")
 			Attribute att = (Attribute)tschema.attrs.get(key);
@@ -228,7 +228,7 @@ public class DocumentWriter<T extends GenericTerminal> {
 			if (tschema.rels.containsKey(key)) {
 				parents.add("word");
 			}
-			_writer.writeAttribute("parent", StringUtils.join(parents,"|"));
+			_writer.writeAttribute("parent", String.join("|", parents));
 			_writer.writeCharacters("\n");
 			writeSchemaContents(_doc.edgeSchemaByName(key, false));
 			_writer.writeEndElement();
@@ -243,7 +243,7 @@ public class DocumentWriter<T extends GenericTerminal> {
 	void writeDocument(Document<TT> doc, OutputStream os)
 				throws XMLStreamException
 	{
-		XMLOutputFactory factory = XMLOutputFactory.newInstance();
+		XMLOutputFactory factory = XmlFactories.outputFactory();
 		XMLStreamWriter writer = factory.createXMLStreamWriter(os);
 		DocumentWriter<TT> my_writer = new DocumentWriter<TT>(doc, writer);
 		writer.writeStartDocument();

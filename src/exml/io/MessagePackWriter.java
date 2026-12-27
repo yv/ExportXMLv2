@@ -8,15 +8,12 @@ import exml.objects.*;
 import exml.tueba.TuebaDocument;
 import exml.tueba.TuebaTerminal;
 import exml.tueba.TuebaTextMarkable;
+import exml.io.msgpack.MsgBufferPacker;
+import exml.io.msgpack.MsgPack;
+import exml.io.msgpack.MsgPacker;
 import net.jpountz.lz4.LZ4BlockOutputStream;
 import net.jpountz.lz4.LZ4Factory;
-import org.eclipse.collections.impl.list.mutable.primitive.IntArrayList;
-import org.msgpack.core.MessageBufferPacker;
-import org.msgpack.core.MessagePack;
-import org.msgpack.core.MessagePacker;
-import org.msgpack.value.StringValue;
-import org.msgpack.value.Value;
-import org.msgpack.value.ValueFactory;
+import net.jpountz.xxhash.XXHashFactory;
 import org.xerial.snappy.SnappyOutputStream;
 
 import java.io.*;
@@ -30,10 +27,13 @@ import java.util.zip.GZIPOutputStream;
 /** Support for writing msgpack files.
  */
 public class MessagePackWriter<T extends GenericTerminal> {
-    private MessagePacker _packer;
+    /** the seed LZ4BlockOutputStream uses for its per-block checksum */
+    private static final int LZ4_BLOCK_SEED = -1756908916;
+
+    private MsgPacker _packer;
 
     // TODO setting optimize for enabling enum-as-int and ref-as-int
-    public MessagePackWriter(MessagePacker packer) {
+    public MessagePackWriter(MsgPacker packer) {
         _packer = packer;
     }
 
@@ -103,7 +103,7 @@ public class MessagePackWriter<T extends GenericTerminal> {
         //TODO look for text boundaries and generate one chunk per 30k tokens
         // length doesn't matter much: most ints will fit into 16bit
         MarkableLevel<? extends GenericMarkable> mlevel = doc.markableLevelByName("text", false);
-        IntArrayList stops = new IntArrayList();
+        List<Integer> stops = new ArrayList<>();
         int last_stop = 0;
         if (mlevel != null && ! mlevel.getMarkables().isEmpty()) {
             for (GenericMarkable text: mlevel.getMarkables()) {
@@ -116,7 +116,7 @@ public class MessagePackWriter<T extends GenericTerminal> {
         }
         _packer.packArrayHeader(stops.size()+1);
         last_stop = 0;
-        for (int new_stop: stops.toArray()) {
+        for (int new_stop: stops) {
             writeChunk(doc, last_stop, new_stop);
             last_stop = new_stop;
         }
@@ -172,31 +172,27 @@ public class MessagePackWriter<T extends GenericTerminal> {
         List<String> s_attrs = new ArrayList<>();
         List<byte[]> values =  new ArrayList<>();
 
-        MessageBufferPacker partial = MessagePack.newDefaultBufferPacker();
+        MsgBufferPacker partial = MsgPack.newBufferPacker();
         partial.packArrayHeader(objects.size());
-        //Value[] ids = new Value[objects.size()];
         boolean any_id = false;
         for (int i = 0; i < objects_l.size(); i++) {
             String s_val = objects_l.get(i).getXMLId();
             if (s_val != null) {
-                //ids[i] = ValueFactory.newString(s_val);
                 partial.packString(s_val);
                 any_id = true;
             } else {
                 partial.packNil();
-                //ids[i] = ValueFactory.newNil();
             }
         }
         if (any_id) {
             s_attrs.add(":id");
             values.add(partial.toByteArray());
-            partial = MessagePack.newDefaultBufferPacker();
+            partial = MsgPack.newBufferPacker();
         }
         for (Attribute<E, ?> attr: attributes){
             boolean anyNonNull = false;
-            partial = MessagePack.newDefaultBufferPacker();
+            partial = MsgPack.newBufferPacker();
             partial.packArrayHeader(objects.size());
-            //Value[] vals = new Value[objects.size()];
             if (attr.converter.getKind() == ConverterKind.ENUM) {
                 // convert Enum values to ints
                 IEnumConverter conv = (IEnumConverter) attr.converter;
@@ -226,7 +222,6 @@ public class MessagePackWriter<T extends GenericTerminal> {
                             anyNonNull = true;
                         }
                     } catch (NullPointerException e) {
-                        //vals[i] = ValueFactory.newNil();
                         partial.packNil();
                     }
                 }
@@ -267,7 +262,12 @@ public class MessagePackWriter<T extends GenericTerminal> {
         } else if (filename.endsWith(".exml.snp")) {
             return new SnappyOutputStream(new BufferedOutputStream(out));
         } else if (filename.endsWith(".exml.lz4")) {
-            return new LZ4BlockOutputStream(out, 64 << 10, LZ4Factory.unsafeInstance().highCompressor());
+            // the pure-Java ("safe") codecs: no sun.misc.Unsafe, no native library
+            return new LZ4BlockOutputStream(out, 64 << 10,
+                    LZ4Factory.safeInstance().highCompressor(),
+                    XXHashFactory.safeInstance()
+                            .newStreamingHash32(LZ4_BLOCK_SEED).asChecksum(),
+                    true);
         } else if (filename.endsWith(".exml.bin.gz")) {
             return new GZIPOutputStream(out, 8<<10);
         } else {
@@ -279,7 +279,7 @@ public class MessagePackWriter<T extends GenericTerminal> {
             void writeBinary(Document<T> doc, String filename) throws IOException {
         OutputStream f = new FileOutputStream(filename);
         OutputStream f_compressed = wrapCompression(f, filename);
-        MessagePacker packer = MessagePack.newDefaultPacker(f_compressed);
+        MsgPacker packer = MsgPack.newPacker(f_compressed);
         MessagePackWriter<T> writer = new MessagePackWriter<>(packer);
         writer.writeDocument(doc);
         packer.flush();

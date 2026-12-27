@@ -115,7 +115,7 @@ public class DocumentReader<E extends GenericTerminal> {
 		}
 	}
 	
-	private final E make_terminal(StartElement elm)
+	public final E make_terminal(StartElement elm)
 	{
 		String word_val=elm.getAttributeByName(qname_form).getValue();
 		E new_term=_doc.createTerminal(word_val);
@@ -218,7 +218,7 @@ public class DocumentReader<E extends GenericTerminal> {
 				_to_add.add(entry);
 			}
 		}
-		// run all fixups
+		// run all fixups, then forget them so a reader can read more than one document
 		for (Fixup f: _fixups) {
 			try {
 				f.run(_doc);
@@ -226,6 +226,7 @@ public class DocumentReader<E extends GenericTerminal> {
 				throw new RuntimeException(ex);
 			}
 		}
+		_fixups.clear();
 		// register all objects in their markable layers
 		for (ReaderStackEntry entry: _to_add) {
 			MarkableLevel mlvl=_doc.markableLevelByName(entry.schema.getName(),true);
@@ -299,7 +300,7 @@ public class DocumentReader<E extends GenericTerminal> {
 	 * @throws XMLStreamException
 	 */
 	public static <T extends GenericTerminal> void readDocument(Document<T> d, InputStream is) throws XMLStreamException {
-		XMLInputFactory factory=XMLInputFactory.newInstance();
+		XMLInputFactory factory=XmlFactories.inputFactory();
 		XMLEventReader xml_reader=factory.createXMLEventReader(is);
 		DocumentReader<T> doc_reader=new DocumentReader<T>(d, xml_reader);
 		doc_reader.readBody();

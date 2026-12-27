@@ -1,6 +1,12 @@
-apply plugin: 'java'
-apply plugin: 'idea'
-apply plugin: 'maven-publish'
+plugins {
+    id 'java'
+    id 'idea'
+    id 'application'
+    id 'maven-publish'
+}
+
+group = 'de.versley'
+version = '2.0.0'
 
 sourceSets {
     main {
@@ -23,54 +29,111 @@ repositories {
     mavenCentral()
 }
 
-task getDeps(type: Copy) {
-    from configurations.runtime
+// The library targets Java 17 (class file version 61) and runs on 17 and on
+// every later release (21, 25, ...).  Building requires a JDK that can target
+// Java 17, i.e. JDK 17 through the current release.
+tasks.withType(JavaCompile).configureEach {
+    options.release = 17
+    options.encoding = 'UTF-8'
+}
+
+java {
+    withSourcesJar()
+    withJavadocJar()
+}
+
+// name used when the jar is put on the module path of a modular application
+tasks.withType(Jar).configureEach {
+    manifest {
+        attributes 'Automatic-Module-Name': 'de.versley.exml'
+    }
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}
+
+application {
+    mainClass = 'exml.util.Exml2Cqp'
+}
+
+dependencies {
+    // XML parsing/writing (fast StAX implementation; ships a module descriptor)
+    implementation 'com.fasterxml:aalto-xml:1.4.0'
+    implementation 'org.codehaus.woodstox:stax2-api:4.3.2'
+    // optional compression of the binary format.  The EXML code never asks
+    // them for sun.misc.Unsafe: LZ4 runs in its pure Java ("safe") codec,
+    // Snappy uses its native library when one may be loaded (JDK 24+:
+    // --enable-native-access=ALL-UNNAMED) and its pure Java codec otherwise.
+    implementation 'at.yawk.lz4:lz4-java:1.17.0'
+    implementation 'org.xerial.snappy:snappy-java:1.1.10.13'
+    // MessagePack is written and read by exml.io.msgpack, no dependency needed
+    testImplementation 'org.junit.jupiter:junit-jupiter:6.1.3'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+// collects the runtime dependencies in lib/ for people who build without Gradle
+tasks.register('getDeps', Sync) {
+    from configurations.runtimeClasspath
     into 'lib/'
 }
 
-task wrapper(type: Wrapper) {
-    gradleVersion = '3.5'
+tasks.named('build') {
+    finalizedBy 'getDeps'
 }
 
-task javadocJar(type: Jar) {
-    classifier = 'javadoc'
-    from javadoc
+tasks.register('createAllStartScripts') {
+    doLast {}
 }
 
-task sourcesJar(type: Jar) {
-    classifier = 'sources'
-    from sourceSets.main.allSource
+// JDK 25+ (JEP 514): an ahead-of-time cache cuts the JVM startup of the CLI.
+//   ./gradlew aotCache    -> build/aot/exml2cqp.aot
+//   java -XX:AOTCache=build/aot/exml2cqp.aot -cp ... exml.util.Exml2Cqp file.exml.xml
+// The cache is specific to this JVM build and to this exact classpath.
+if (JavaVersion.current() >= JavaVersion.VERSION_25) {
+    tasks.register('aotCache', JavaExec) {
+        group = 'distribution'
+        description = 'Builds an AOT cache for the exml2cqp CLI (JDK 25+)'
+        mainClass = 'exml.util.Exml2Cqp'
+        classpath = files(tasks.named('jar')) + configurations.runtimeClasspath
+        jvmArgs "-XX:AOTCacheOutput=${layout.buildDirectory.file('aot/exml2cqp.aot').get().asFile.absolutePath}"
+        args file('test/exml/io/simple.exml.xml').absolutePath
+        // the training run writes CQP to stdout
+        standardOutput = new ByteArrayOutputStream()
+        doFirst {
+            layout.buildDirectory.dir('aot').get().asFile.mkdirs()
+        }
+    }
 }
 
-artifacts {
-    archives javadocJar, sourcesJar
-}
-
-build.finalizedBy(getDeps)
-
-dependencies {
-    compile group: 'com.fasterxml', name: 'aalto-xml', version: '0.9.9'
-    compile group: 'org.codehaus.woodstox', name: 'stax2-api', version: '3.1.4'
-    compile group: 'com.google.guava', name: 'guava', version: '15.0'
-    compile group: 'org.eclipse.collections', name: 'eclipse-collections-api', version: '8.1.0'
-    compile group: 'org.eclipse.collections', name: 'eclipse-collections', version: '8.1.0'
-    compile group: 'org.apache.commons', name: 'commons-lang3', version: '3.3.2'
-    compile group: 'org.ow2.asm', name: 'asm', version: '5.0.3'
-    compile 'org.msgpack:msgpack-core:0.8.13'
-    compile 'org.xerial.snappy:snappy-java:1.1.4'
-    compile 'net.jpountz.lz4:lz4:1.3.0'
-    testCompile 'junit:junit:4.12'
+def scripts = [ 'exml2cqp': 'exml.util.Exml2Cqp']
+scripts.each() { scriptName, className ->
+    def t = tasks.register(scriptName+'StartScript', CreateStartScripts) {
+        mainClass = className
+        applicationName = scriptName
+        // must not live below build/scripts: that directory is copied into
+        // the distribution by the application plugin's own startScripts task
+        outputDir = layout.buildDirectory.dir("extraScripts/${scriptName}").get().asFile
+        classpath = jar.outputs.files + configurations.runtimeClasspath
+    }
+    distributions.main.contents {
+        into('bin') {
+            from(t)
+            filePermissions { unix('rwxr-xr-x') }
+        }
+    }
+    tasks.named('createAllStartScripts') {
+        dependsOn(t)
+    }
 }
 
 publishing {
     publications {
         maven(MavenPublication) {
-            groupId 'de.versley'
-            artifactId 'exportxml'
-            version '1.1.0'
+            artifactId = 'exportxml'
+            // sources and javadoc jars are part of the java component, see
+            // java { withSourcesJar(); withJavadocJar() } above
             from components.java
-            artifact javadocJar
-            artifact sourcesJar
         }
     }
 }

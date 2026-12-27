@@ -12,6 +12,44 @@ complex corpus annotation with ad-hoc creation of annotation levels
 The ExportXMLv2 library aims to be efficient and fast enough for large-scale
 production use.
 
+### Java versions
+
+Version 2.0 of the jar is compiled for Java 17 (class file version 61) and runs
+unchanged on 17 and on every later release (21, 25, ...). It needs no JVM
+flags: nothing uses `sun.misc.Unsafe`, and XML, `.exml.bin`, `.exml.bin.gz` and
+`.exml.lz4` are handled in pure Java. Only the Snappy codec (`.exml.snp`) loads
+a native library; allow it with `--enable-native-access=ALL-UNNAMED` on JDK 24+,
+or set `-Dorg.xerial.snappy.purejava=true` to use its pure-Java fallback.
+
+Building from source needs Java 17 or newer (Gradle 9):
+
+```
+./gradlew build         # compile, test, build jars in build/libs
+./gradlew getDeps       # copy the runtime dependencies to lib/
+./gradlew installDist   # unpack a runnable distribution in build/install
+./gradlew aotCache      # JDK 25+: build/aot/exml2cqp.aot, an AOT cache for the CLI
+```
+
+The runtime dependencies are two XML libraries (Aalto StAX + stax2-api) and two
+optional compression libraries (LZ4 + Snappy). The MessagePack codec, the
+schema/accessor machinery and the bean glue are part of the library itself.
+
+Version 1.1.0 of the jar was built for Java 8; users who are still on Java 8
+should stay on that line.
+
+### File formats
+
+| extension | content |
+|---|---|
+| `.exml.xml` | the readable XML format described below |
+| `.exml.bin` | the same document as MessagePack (columnar, compact) |
+| `.exml.bin.gz` | `.exml.bin`, gzip-compressed with `java.util.zip` |
+| `.exml.lz4` | `.exml.bin`, LZ4 block-compressed (pure-Java codec) |
+| `.exml.snp` | `.exml.bin`, Snappy-compressed (xerial framing, deprecated) |
+
+`exml2cqp` and `exml.io.MessagePackWriter`/`MessagePackReader` pick the format
+from the file extension.
+
 ### The EXML format and data model
 
 An ExportXML file consists of two parts:
