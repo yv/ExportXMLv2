@@ -3,10 +3,12 @@ package exml.io;
 import exml.*;
 import exml.objects.*;
 import exml.tueba.TuebaDocument;
+import exml.io.msgpack.MsgPack;
+import exml.io.msgpack.MsgType;
+import exml.io.msgpack.MsgUnpacker;
 import net.jpountz.lz4.LZ4BlockInputStream;
-import org.msgpack.core.MessagePack;
-import org.msgpack.core.MessageUnpacker;
-import org.msgpack.value.ValueType;
+import net.jpountz.lz4.LZ4Factory;
+import net.jpountz.xxhash.XXHashFactory;
 import org.xerial.snappy.SnappyInputStream;
 
 import javax.xml.stream.XMLStreamException;
@@ -18,11 +20,14 @@ import java.util.zip.GZIPInputStream;
 /** Reads a MessagePack binary XML stream
  */
 public class MessagePackReader<T extends GenericTerminal> {
-    private MessageUnpacker _unpacker;
+    /** the seed LZ4BlockOutputStream uses for its per-block checksum */
+    private static final int LZ4_BLOCK_SEED = -1756908916;
+
+    private MsgUnpacker _unpacker;
     protected List<Fixup<?>> _fixups =
             new ArrayList<>();
 
-    public MessagePackReader(MessageUnpacker unpacker) {
+    public MessagePackReader(MsgUnpacker unpacker) {
         _unpacker = unpacker;
     }
 
@@ -88,7 +93,7 @@ public class MessagePackReader<T extends GenericTerminal> {
             EnumConverter conv_alias = (EnumConverter) conv;
             for (int i = 0; i < nDescriptions; i++) {
                 String description;
-                switch (_unpacker.getNextFormat().getValueType()) {
+                switch (_unpacker.nextType()) {
                     case STRING:
                         description = _unpacker.unpackString();
                         break;
@@ -128,7 +133,7 @@ public class MessagePackReader<T extends GenericTerminal> {
             String name = _unpacker.unpackString();
             Attribute attr = schema.getAttribute(name);
             String type;
-            switch (_unpacker.getNextFormat().getValueType()) {
+            switch (_unpacker.nextType()) {
                 case STRING:
                     type = _unpacker.unpackString();
                     break;
@@ -187,7 +192,7 @@ public class MessagePackReader<T extends GenericTerminal> {
             String level = _unpacker.unpackString();
             readMarkableLevel(doc, doc.markableLevelByName(level, true));
         }
-        // run all fixups
+        // run all fixups, then forget them: a reader can read more than one chunk
         for (Fixup f: _fixups) {
             try {
                 f.run(doc);
@@ -195,6 +200,7 @@ public class MessagePackReader<T extends GenericTerminal> {
                 throw new RuntimeException(ex);
             }
         }
+        _fixups.clear();
         return nTerminals;
     }
 
@@ -253,13 +259,14 @@ public class MessagePackReader<T extends GenericTerminal> {
                     throw new RuntimeException("Wrong list size");
                 }
                 for (int i = 0; i < nObjects; i++) {
-                    ValueType type = _unpacker.getNextFormat().getValueType();
-                    if (type == ValueType.STRING) {
+                    MsgType type = _unpacker.nextType();
+                    if (type == MsgType.STRING) {
                         String newId = _unpacker.unpackString();
                         objects.get(i).setXMLId(newId);
                         doc.nameForObject(objects.get(i));
-                    } else if (type == ValueType.NIL) {
-                        // nothing to do
+                    } else if (type == MsgType.NIL) {
+                        // no id for this object
+                        _unpacker.unpackNil();
                     } else {
                         throw new RuntimeException("Wrong value type:" + type);
                     }
@@ -290,8 +297,8 @@ public class MessagePackReader<T extends GenericTerminal> {
                 }
                 for (int i=0; i < nObjects; i++) {
                     E obj = objects.get(i);
-                    ValueType type = _unpacker.getNextFormat().getValueType();
-                    if (type == ValueType.STRING) {
+                    MsgType type = _unpacker.nextType();
+                    if (type == MsgType.STRING) {
                         String val = _unpacker.unpackString();
                         try {
                             attr.putString(obj, val, doc);
@@ -299,9 +306,9 @@ public class MessagePackReader<T extends GenericTerminal> {
                             // save/defer any unresolved refs
                             _fixups.add(new Fixup(obj, attr, val));
                         }
-                    } else if (type == ValueType.NIL) {
+                    } else if (type == MsgType.NIL) {
                         _unpacker.unpackNil();
-                    } else if (type == ValueType.INTEGER) {
+                    } else if (type == MsgType.INTEGER) {
                         ConverterKind converter_kind = attr.converter.getKind();
                         if (ConverterKind.REF.equals(converter_kind)) {
                             // convert int values in refs to object offsets
@@ -329,7 +336,13 @@ public class MessagePackReader<T extends GenericTerminal> {
         } else if (filename.endsWith(".exml.snp")) {
             return new SnappyInputStream(f_in);
         } else if (filename.endsWith(".exml.lz4")) {
-            return new LZ4BlockInputStream(f_in);
+            // the bounds-checked ("safe") pure-Java codec: no sun.misc.Unsafe, no native
+            // library, and immune to the out-of-bounds reads of the LZ4_fast paths
+            return LZ4BlockInputStream.newBuilder()
+                    .withDecompressor(LZ4Factory.safeInstance().safeDecompressor())
+                    .withChecksum(XXHashFactory.safeInstance()
+                            .newStreamingHash32(LZ4_BLOCK_SEED).asChecksum())
+                    .build(f_in);
         } else if (filename.endsWith(".exml.bin.gz")) {
             return new GZIPInputStream(f_in);
         } else {
@@ -341,7 +354,7 @@ public class MessagePackReader<T extends GenericTerminal> {
         void readBinary(Document<T> doc, String filename) throws IOException {
         InputStream f_in = new FileInputStream(filename);
         InputStream f_uncompressed = wrapDecompress(f_in, filename);
-        MessageUnpacker unpack = MessagePack.newDefaultUnpacker(f_uncompressed);
+        MsgUnpacker unpack = MsgPack.newUnpacker(f_uncompressed);
         MessagePackReader<T> reader = new MessagePackReader<>(unpack);
         reader.readDocument(doc);
     }

@@ -4,7 +4,6 @@ import java.io.BufferedWriter;
 import java.io.IOException;
 import java.util.HashMap;
 
-import org.apache.commons.lang3.StringUtils;
 
 import exml.GenericMarkable;
 import exml.tueba.TuebaDocument;
@@ -49,7 +48,7 @@ public class WriteCoNLLX {
 				}
 				row[8] = row[6];
 				row[9] = row[7];
-				w.write(StringUtils.join(row,"\t"));
+				w.write(String.join("\t", row));
 			}
 		}
 	}

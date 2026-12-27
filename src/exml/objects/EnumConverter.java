@@ -8,8 +8,6 @@ import javax.xml.stream.XMLStreamWriter;
 
 import elkfed.ml.util.Alphabet;
 import exml.Document;
-import org.eclipse.collections.api.map.primitive.IntObjectMap;
-import org.eclipse.collections.api.map.primitive.ObjectIntMap;
 
 public class EnumConverter extends StringConverter implements IEnumConverter<String> {
 	private final Alphabet<String> names = new Alphabet<>();

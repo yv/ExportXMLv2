@@ -2,14 +2,12 @@ package exml.tueba.util;
 
 import java.io.FileNotFoundException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Stack;
 
 import exml.tueba.*;
-import org.apache.commons.lang3.StringUtils;
-
-import com.google.common.collect.Lists;
 
 import exml.objects.NamedObject;
 
@@ -38,6 +36,13 @@ public class SentenceTree {
 	public int getStart() {
 		return _terminals.get(0).getStart();
 	}
+
+	/** the roots in reverse order (the stack-based iterator walks from the last one) */
+	private static List<TuebaNodeInterface> reversed(List<TuebaNodeInterface> list) {
+		List<TuebaNodeInterface> copy = new ArrayList<>(list);
+		Collections.reverse(copy);
+		return copy;
+	}
 	
 	public void setRoots(List<TuebaNodeInterface> _roots) {
 		this._roots = _roots;
@@ -53,7 +58,7 @@ public class SentenceTree {
 		Stack<TuebaNodeMarkable> toVisit = new Stack<TuebaNodeMarkable>();
 		Stack<Integer> posn = new Stack<Integer>();
 		BottomUpIterator(List<TuebaNodeInterface> roots) {
-			for (NamedObject m: Lists.reverse(roots)) {
+			for (NamedObject m: reversed(roots)) {
 				try {
 					TuebaNodeMarkable node = (TuebaNodeMarkable)m;
 					toVisit.push(node);
@@ -225,7 +230,7 @@ public class SentenceTree {
 				for (TuebaNodeMarkable n : t.ntEnumerateBottomUp()) {
 					System.out.println(String.format("visited: (%s %s)",
 							n.getCat(),
-							StringUtils.join(n.getWords(doc), " ")));
+							n.getWords(doc)));
 				}
 			}
 		} catch (FileNotFoundException e) {
